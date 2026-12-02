@@ -11,10 +11,10 @@ Aturan hasil duel (apply_result):
 * Menang  → +1 bintang. Kemenangan beruntun ke-3, ke-6, … di Terra–Solar memberi +1 bintang bonus.
             Menang saat bintang sudah penuh → naik sub-rank (atau tier) dengan 1 bintang;
             masuk Apex dengan 0 Apex Points.
-* Kalah   → −1 bintang, kecuali:
-            - di Terra III & Terra II (ramah pemula) tidak kehilangan bintang;
-            - protected=True (Streak Shield terpakai) tidak kehilangan bintang/poin.
-            Kalah saat 0 bintang → turun satu sub-rank dengan bintang penuh − 1. Tidak bisa turun di bawah Terra III.
+* Kalah   → −1 bintang, kecuali protected=True (Streak Shield terpakai): bintang/poin utuh.
+            Kalah saat 0 bintang → turun satu sub-rank dengan bintang penuh − 1.
+            Terra III 0★ adalah dasar tangga: tidak ada yang bisa turun lagi, jadi perubahannya 0
+            dan Streak Shield tidak ikut terpakai (lihat loses_on_defeat).
 * Apex    → menang +apex_delta, kalah −apex_delta (10–20, lihat apex_delta: makin kuat lawan, makin besar
             hadiah menang dan makin kecil hukuman kalah). Poin di bawah 0 → turun ke Nova I 4★.
 * Nilai kemampuan tersembunyi (Elo, mulai 1000, K = 32) dipakai untuk mencari lawan setara;
@@ -34,7 +34,6 @@ DIVISIONS = (3, 2, 1)                                           # III → II →
 ROMAN = {3: "III", 2: "II", 1: "I"}
 STREAK_BONUS_TIERS = ("terra", "luna", "solar")
 STREAK_BONUS_EVERY = 3
-TERRA_SAFE_DIVISIONS = (3, 2)                                   # Terra III & II kebal kehilangan bintang
 APEX_TITLES = [(1000, "Kosmos"), (500, "Galaksi"), (250, "Orbit")]   # ambang Apex Points
 APEX_MIN_DELTA, APEX_MAX_DELTA = 10, 20
 
@@ -118,15 +117,21 @@ def apply_result(st, won, protected=False, apex_change=APEX_MIN_DELTA):
             new = _add_star(new)
         return new, gain
     new = replace(st, win_streak=0)
-    if (st.tier == "terra" and st.division in TERRA_SAFE_DIVISIONS) or protected:
+    if protected:
         return new, 0
     if new.stars > 0:
         return replace(new, stars=new.stars - 1), -1
-    return _demote(new), -1
+    down = _demote(new)
+    if down == new:                                # Terra III 0★: sudah di dasar, tidak ada bintang yang bisa hilang
+        return new, 0
+    return down, -1
 
 
 def loses_on_defeat(st):
-    """Apakah kekalahan (tanpa shield) akan mengurangi bintang/poin — dipakai untuk memutuskan konsumsi Streak Shield."""
+    """
+    Apakah kekalahan (tanpa shield) akan mengurangi bintang/poin — dipakai untuk memutuskan konsumsi
+    Streak Shield. False hanya di dasar tangga (Terra III 0★), supaya perisai tidak terbuang percuma.
+    """
     return st.tier == "apex" or apply_result(st, won=False)[1] < 0
 
 

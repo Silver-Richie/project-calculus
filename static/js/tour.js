@@ -50,7 +50,7 @@ const Tour = (() => {
       { targets: [['#page-ranked .ranked-emblem-wrap']], wait: true,
         text: 'Ini rank-mu. Tangganya Terra → Luna → Solar → Nova → Apex. Menang = +1 bintang; bintang penuh lalu menang lagi = naik sub-rank. Di Apex, bintang diganti Apex Points.' },
       { targets: [['#page-ranked .ranked-shield']],
-        text: 'Streak Shield dari Item Shop otomatis menjaga bintangmu saat kalah. Di Terra III & II bintangmu juga aman dari kekalahan.' },
+        text: 'Kalah duel mengurangi 1 bintang di rank mana pun. Streak Shield dari Item Shop satu-satunya yang menahannya, kepakai otomatis saat kalah.' },
       { targets: [['#duel-start-btn'], ['#page-ranked .ranked-play']],
         text: 'Duel = 10 soal yang sama untukmu dan lawan selevel. Jawab benar dan cepat untuk skor tertinggi; menang dapat +2 Diamond. Terbuka mulai Level 3.' },
     ],

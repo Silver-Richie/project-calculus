@@ -1244,15 +1244,33 @@ class RankingRuleTests(TestCase):
         _, d = ranking.apply_result(self.st("nova", 2, 1, streak=2), won=True)
         self.assertEqual(d, 1)                                                          # Nova: tanpa bonus
 
-    def test_only_terra_three_and_two_are_safe(self):
-        new, delta = ranking.apply_result(self.st("terra", 2, 2, streak=4), won=False)
-        self.assertEqual((new.stars, new.win_streak, delta), (2, 0, 0))
-        new, _ = ranking.apply_result(self.st("terra", 3, 0), won=False)
-        self.assertEqual((new.tier, new.division, new.stars), ("terra", 3, 0))
-        new, delta = ranking.apply_result(self.st("terra", 1, 2), won=False)       # Terra I: sudah bisa turun bintang
+    def test_loss_costs_a_star_in_every_rank(self):
+        """Tidak ada lagi kekebalan "ramah pemula": Terra III & II pun kehilangan bintang saat kalah."""
+        new, delta = ranking.apply_result(self.st("terra", 3, 2, streak=4), won=False)
+        self.assertEqual((new.stars, new.win_streak, delta), (1, 0, -1))
+        new, delta = ranking.apply_result(self.st("terra", 2, 2), won=False)
         self.assertEqual((new.stars, delta), (1, -1))
-        new, _ = ranking.apply_result(self.st("terra", 1, 0), won=False)
-        self.assertEqual((new.tier, new.division, new.stars), ("terra", 2, 2))
+        new, delta = ranking.apply_result(self.st("terra", 2, 0), won=False)       # 0★ → turun sub-rank
+        self.assertEqual((new.tier, new.division, new.stars, delta), ("terra", 3, 2, -1))
+        new, delta = ranking.apply_result(self.st("terra", 1, 0), won=False)
+        self.assertEqual((new.tier, new.division, new.stars, delta), ("terra", 2, 2, -1))
+
+    def test_terra_three_zero_stars_is_the_floor(self):
+        """Dasar tangga: tidak ada yang bisa turun, jadi perubahannya 0 dan shield tidak perlu dipakai."""
+        floor = self.st("terra", 3, 0)
+        new, delta = ranking.apply_result(floor, won=False)
+        self.assertEqual((new.tier, new.division, new.stars, delta), ("terra", 3, 0, 0))
+        self.assertFalse(ranking.loses_on_defeat(floor))
+        self.assertTrue(ranking.loses_on_defeat(self.st("terra", 3, 1)))
+
+    def test_shield_protects_in_every_rank_including_apex(self):
+        for state in (self.st("terra", 3, 2), self.st("terra", 2, 0), self.st("solar", 2, 2),
+                      ranking.RankState("apex", None, 0, 0, 100)):
+            self.assertTrue(ranking.loses_on_defeat(state), state)
+            new, delta = ranking.apply_result(state, won=False, protected=True, apex_change=12)
+            self.assertEqual(delta, 0, state)
+            self.assertEqual((new.tier, new.division, new.stars, new.apex_points),
+                             (state.tier, state.division, state.stars, state.apex_points))
 
     def test_close_loss_is_protected(self):
         new, delta = ranking.apply_result(self.st("solar", 2, 2), won=False, protected=True)
@@ -1798,11 +1816,18 @@ class ShopDuelTests(TestCase):
         self.assertEqual(UserProfile.objects.get(user=a).gems, shop.DUEL_WIN_REWARD)
 
     def test_shield_not_spent_when_no_star_at_risk(self):
-        a, b = self.player("tia", state=("terra", 3, 1, 0)), self.player("uli", state=("terra", 3, 1, 0))
+        a, b = self.player("tia", state=("terra", 3, 0, 0)), self.player("uli", state=("terra", 3, 0, 0))
         UserProfile.objects.filter(user=b).update(star_shields=1)
-        res = self.play(a, b, 2)                       # Terra: kalah tidak mengurangi bintang
+        res = self.play(a, b, 2)                       # Terra III 0★ = dasar tangga, tidak ada bintang yang bisa hilang
         self.assertFalse(res[str(b.id)]["shield_used"])
         self.assertEqual(UserProfile.objects.get(user=b).star_shields, 1)
+
+    def test_shield_is_spent_for_a_rookie_with_stars(self):
+        a, b = self.player("tia2", state=("terra", 3, 2, 0)), self.player("uli2", state=("terra", 3, 2, 0))
+        UserProfile.objects.filter(user=b).update(star_shields=1)
+        res = self.play(a, b, 2)
+        self.assertEqual((res[str(b.id)]["shield_used"], res[str(b.id)]["star_delta"]), (True, 0))
+        self.assertEqual((rank_of(b).stars, UserProfile.objects.get(user=b).star_shields), (2, 0))
 
 
 # ── Foto profil (gamification/avatar.py) ──────────────────────────────
@@ -2170,12 +2195,13 @@ class RankedDuelTests(TestCase):
         ghost = GhostRecord.objects.get(user=user)
         self.assertEqual((ghost.match_seed, ghost.pool, len(ghost.answers)), (m.match_seed, m.pool, 10))
 
-    def test_loss_terra_safe_shield_and_normal(self):
-        rookie = self.player("aman")                                                         # Terra III
+    def test_loss_at_floor_with_shield_and_normal(self):
+        rookie = self.player("aman")                                                         # Terra III 0★ = dasar
         m = ranked_duel.find_match(rookie)
         self.set_opponent(m, correct=True)
         res = self.play(m, correct=False)["result"]
-        self.assertEqual((res["verdict"], res["delta"], res["terra_safe"]), ("lose", 0, True))
+        self.assertEqual((res["verdict"], res["delta"], res["floor_safe"]), ("lose", 0, True))
+        self.assertEqual(UserProfile.objects.get(user=rookie).star_shields, 0)               # shield tidak terbuang
         ghost = GhostRecord.objects.get(user=rookie)                                          # kalah pun jadi hantu (tanpa survivorship bias)
         self.assertEqual((ghost.total_score, ghost.correct), (0, 0))
         shielded = self.player("perisai", "luna", 2, 2, shields=1)
@@ -2188,6 +2214,26 @@ class RankedDuelTests(TestCase):
         m = ranked_duel.find_match(plain)
         self.set_opponent(m, correct=True)
         self.assertEqual(self.play(m, correct=False)["result"]["delta"], -1)
+
+    def test_rookie_with_stars_loses_one(self):
+        """Keluhan pemain: kalah di Terra III dulu tidak mengurangi bintang; sekarang berkurang."""
+        rookie = self.player("pemula", "terra", 3, 2)
+        m = ranked_duel.find_match(rookie)
+        self.set_opponent(m, correct=True)
+        res = self.play(m, correct=False)["result"]
+        self.assertEqual((res["delta"], res["floor_safe"], res["shield_used"]), (-1, False, False))
+        self.assertEqual(rank_of(rookie).stars, 1)
+
+    def test_apex_loss_without_shield_costs_points(self):
+        user = self.player("puncak-kalah", "apex", None, 0, mmr=1100)
+        rank = rank_of(user)
+        rank.set_state(ranking.RankState("apex", None, 0, 0, 80))
+        rank.save()
+        m = ranked_duel.find_match(user)
+        self.set_opponent(m, correct=True)
+        res = self.play(m, correct=False)["result"]
+        self.assertTrue(-20 <= res["delta"] <= -10, res["delta"])
+        self.assertEqual(rank_of(user).apex_points, 80 + res["delta"])
 
     def test_apex_win_gives_points(self):
         user = self.player("puncak", "apex", None, 0, mmr=1200)

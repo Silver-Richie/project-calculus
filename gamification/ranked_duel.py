@@ -346,7 +346,9 @@ def resolve_duel(match, forfeit=False):
         rank.refresh_from_db()
         match.result = {
             "verdict": verdict, "forfeit": forfeit, "delta": delta, "apex": state_before.tier == "apex",
-            "shield_used": shield_used, "gems_awarded": gems, "terra_safe": verdict == "lose" and delta == 0 and not shield_used,
+            "shield_used": shield_used, "gems_awarded": gems,
+            # kalah tapi tidak kehilangan apa pun & bukan karena shield = sudah di dasar tangga (Terra III 0★)
+            "floor_safe": verdict == "lose" and delta == 0 and not shield_used,
             "you": totals["you"], "opponent": totals["opponent"],
             "rank_before": describe(state_before),                       # untuk animasi bintang/Apex Points
             "streak": streak.status(profile),
