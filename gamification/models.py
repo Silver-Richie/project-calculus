@@ -795,6 +795,10 @@ class LevelAttemptRecord(models.Model):
     sesi yang sama tiga kali memberi tiga riwayat terpisah. Rincian per soal (soal, jawaban,
     dan coretan papan tulis) ada di QuestionAttemptDetail.
 
+    `kind` membedakan asalnya: "session" dinilai server (angkanya pasti), sedangkan "free"
+    (Mode Latihan) dan "level" (kuis level lama) dinilai di browser dan memakai `label` sebagai
+    judul karena tidak terikat PracticeSession.
+
     Retensi: record lebih tua dari HISTORY_DAYS (gamification/history.py) dihapus lewat
     query ringan setiap kali user menyelesaikan sesi atau membuka riwayatnya, jadi tidak
     perlu cron job di server.
@@ -802,9 +806,16 @@ class LevelAttemptRecord(models.Model):
     `stars_earned` belum dipakai (Mode Level Up tidak punya sistem bintang); kartu riwayat
     menampilkan skor benar/salah dan status lulus yang dihitung dari pass_ratio sesi.
     """
+    SESSION, FREE, LEVEL = "session", "free", "level"
+    KIND_CHOICES = [(SESSION, "Sesi Level Up"), (FREE, "Mode Latihan"), (LEVEL, "Kuis level")]
+
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
                              related_name="level_attempts")
-    session = models.ForeignKey(PracticeSession, on_delete=models.CASCADE, related_name="attempt_records")
+    kind = models.CharField(max_length=10, choices=KIND_CHOICES, default=SESSION,
+                            help_text="session = dinilai server; free & level = dinilai browser")
+    session = models.ForeignKey(PracticeSession, null=True, blank=True, on_delete=models.CASCADE,
+                                related_name="attempt_records", help_text="Kosong untuk Mode Latihan & kuis level")
+    label = models.CharField(max_length=160, blank=True, help_text="Judul latihan bila tanpa sesi, mis. 'Mode Latihan · Limit'")
     attempt = models.PositiveIntegerField(default=0, help_text="Nomor percobaan (seed soal) saat sesi dikerjakan")
     created_at = models.DateTimeField(auto_now_add=True)
     score_correct = models.PositiveSmallIntegerField(default=0)
@@ -817,15 +828,22 @@ class LevelAttemptRecord(models.Model):
         indexes = [models.Index(fields=['user', 'created_at'])]
 
     def __str__(self):
-        return f"{self.user.username} · {self.session} · {self.score_correct}/{self.total}"
+        return f"{self.user.username} · {self.title} · {self.score_correct}/{self.total}"
 
     @property
     def total(self):
         return self.score_correct + self.score_wrong
 
     @property
+    def title(self):
+        return str(self.session) if self.session_id else (self.label or self.get_kind_display())
+
+    @property
     def passed(self):
-        return self.score_correct >= math.ceil(self.session.pass_ratio * self.session.question_count)
+        """Sesi memakai ambang sesi; latihan tanpa sesi memakai 70%, sama dengan ringkasan Mode Latihan."""
+        if self.session_id:
+            return self.score_correct >= math.ceil(self.session.pass_ratio * self.session.question_count)
+        return bool(self.total) and self.score_correct / self.total >= 0.7
 
 
 class QuestionAttemptDetail(models.Model):

@@ -69,6 +69,12 @@
 .hist-a.bad { background: var(--clr-danger-l); color: var(--clr-danger); }
 /* --clr-primary-d tetap gelap di tema gelap, jadi teksnya pakai --clr-primary yang ikut terang. */
 .hist-a.key { background: var(--clr-primary-l); color: var(--clr-primary); }
+.hist-note {
+  margin-top: .4rem; font-size: .82rem; color: var(--clr-accent-d);
+  background: var(--clr-accent-l); border-radius: var(--radius-sm); padding: .3rem .5rem; max-width: 46rem;
+}
+[data-theme="dark"] .hist-note { color: var(--clr-accent); }
+.hist-note .ic { width: 14px; height: 14px; vertical-align: -2px; }
 .hist-nopad { color: var(--clr-muted); font-size: .85rem; display: flex; align-items: center; gap: .35rem; margin-top: .5rem; }
 .hist-nopad .ic { width: 14px; height: 14px; }
 
@@ -103,4 +109,22 @@
   .hist-item { gap: .5rem; padding: .6rem .7rem; }
   .hist-meta { align-items: flex-end; }
   .hist-pad { height: 200px; }
+}
+
+/* ── Simpan ke perangkat: halaman riwayat dicetak sendirian (LevelHistory.save) ─────────────
+   Dialog cetak browser menyediakan "Save as PDF", jadi tidak perlu pustaka PDF apa pun. */
+@media print {
+  body.hist-printing > *:not(.hist-overlay) { display: none !important; }
+  body.hist-printing .hist-overlay {
+    position: static; inset: auto; padding: 0; background: none; backdrop-filter: none;
+    opacity: 1; visibility: visible; display: block;
+  }
+  body.hist-printing .hist-card {
+    max-width: none; max-height: none; width: auto; overflow: visible;
+    border: 0; box-shadow: none; padding: 0; transform: none;
+  }
+  body.hist-printing .hist-head-act,
+  body.hist-printing .sv-tools { display: none; }
+  body.hist-printing .hist-qrow { break-inside: avoid; page-break-inside: avoid; }
+  body.hist-printing * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }

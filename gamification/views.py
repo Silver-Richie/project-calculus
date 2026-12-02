@@ -379,6 +379,39 @@ def topic_history_api(request, slug):
 
 
 @login_required
+@require_POST
+def save_practice_history_api(request):
+    """POST /api/riwayat/latihan/simpan/ — simpan Mode Latihan / kuis level ke riwayat.
+
+    Body: {"kind": "free"|"level", "label": "Mode Latihan · Limit", "duration": 240,
+           "items": [{"id", "prompt", "user_answer", "correct_answer", "is_correct", "strokes"}]}
+    Kedua mode ini memang dinilai di browser (tidak ada penilaian server), jadi benar/salah
+    diambil apa adanya dan ditandai client_scored saat ditampilkan.
+    """
+    body = _json_body(request)
+    try:
+        record = history.save_practice(request.user, body.get("kind", ""), body.get("label", ""),
+                                       body.get("items") or [], body.get("duration", 0))
+    except ValueError as err:
+        return JsonResponse({"status": "error", "message": str(err)}, status=400)
+    return JsonResponse({"status": "success", "record": record.id, "saved": record.details.count()})
+
+
+@login_required
+@require_GET
+def practice_history_api(request):
+    """GET /api/riwayat/latihan/ — daftar riwayat Mode Latihan & kuis level (30 hari terakhir)."""
+    return JsonResponse({"status": "success", **history.practice_history(request.user)})
+
+
+@login_required
+@require_GET
+def ranked_history_api(request):
+    """GET /api/ranked/riwayat/ — 10 duel Ranked terakhir untuk panel riwayat."""
+    return JsonResponse({"status": "success", "matches": ranked_duel.match_history(request.user)})
+
+
+@login_required
 @require_GET
 def attempt_history_api(request, record_id):
     """GET /api/riwayat/<id>/ — rincian satu percobaan beserta coretan papan tulisnya."""

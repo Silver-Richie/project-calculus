@@ -390,6 +390,34 @@ def match_intro(match):
     }
 
 
+def match_history(user, limit=10):
+    """Ringkasan duel Ranked terakhir pemain (terbaru dulu) untuk panel riwayat di halaman Ranked.
+
+    Semua angkanya diambil dari `result` yang disimpan resolve_duel, jadi tidak ada penilaian ulang.
+    """
+    rows = (RankedMatch.objects.filter(user=user, status=RankedMatch.FINISHED)
+            .exclude(result=None).order_by("-finished_at", "-id")[:limit])
+    out = []
+    for m in rows:
+        res = m.result or {}
+        you, opp = res.get("you") or {}, res.get("opponent") or {}
+        card = (m.opponent or {}).get("card") or {}
+        out.append({
+            "id": m.id,
+            "verdict": res.get("verdict", "draw"),
+            "forfeit": bool(res.get("forfeit")),
+            "apex": bool(res.get("apex")),
+            "delta": res.get("delta", 0),
+            "shield_used": bool(res.get("shield_used")),
+            "your_points": you.get("points", 0), "opponent_points": opp.get("points", 0),
+            "your_correct": you.get("correct", 0), "opponent_correct": opp.get("correct", 0),
+            "opponent_name": card.get("name", "Lawan"),
+            "rank_after": (res.get("rank") or {}).get("label", ""),
+            "finished_at": timezone.localtime(m.finished_at).isoformat(timespec="minutes") if m.finished_at else "",
+        })
+    return out
+
+
 def recent_results(user_ids, n=5):
     """
     Hasil n duel terakhir tiap pemain (urut lama → baru): 'w' menang, 'l' kalah, 'd' imbang.

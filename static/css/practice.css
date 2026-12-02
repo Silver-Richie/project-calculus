@@ -180,3 +180,7 @@
   .topic-node-label { max-width: 120px; font-size: .78rem; }
   .path-archie { display: none; }
 }
+
+/* Tombol mulai + pintu Riwayat Latihan (free_practice.js) */
+.fp-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
+.fp-actions .fp-start { flex: 1; min-width: 14rem; }

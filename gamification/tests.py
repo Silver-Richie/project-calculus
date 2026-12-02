@@ -827,6 +827,59 @@ class LevelHistoryArchiveTests(TestCase):
         self.assertEqual([(c["session_number"], c["attempt_no"]) for c in cards], [(2, 1), (1, 2), (1, 1)])
         self.assertEqual(len([c for c in cards if c["session_number"] == 1]), 2)
 
+    # ── Mode Latihan & kuis level (dinilai browser) ───────────────────────
+    def _practice(self, kind="free", label="Mode Latihan · Limit", benar=3, salah=1, strokes=True):
+        items = ([{"id": f"g:x:{i}", "prompt": f"soal benar {i}", "user_answer": "A", "correct_answer": "A",
+                   "is_correct": True, "strokes": self._strokes(1) if strokes else None} for i in range(benar)]
+                 + [{"id": f"g:y:{i}", "prompt": f"soal salah {i}", "user_answer": "B", "correct_answer": "C",
+                     "is_correct": False} for i in range(salah)])
+        res = self.client.post("/api/riwayat/latihan/simpan/",
+                               data=json.dumps({"kind": kind, "label": label, "duration": 90, "items": items}),
+                               content_type="application/json")
+        return res
+
+    def test_free_practice_attempt_is_recorded(self):
+        res = self._practice()
+        self.assertEqual(res.status_code, 200, res.content)
+        data = self.client.get("/api/riwayat/latihan/").json()
+        card = data["attempts"][0]
+        self.assertEqual((card["kind"], card["score_correct"], card["score_wrong"], card["total"]), ("free", 3, 1, 4))
+        self.assertEqual(card["session_title"], "Mode Latihan · Limit")
+        self.assertTrue(card["client_scored"])
+        self.assertTrue(card["passed"])                      # 3/4 = 75% ≥ 70%
+        self.assertEqual(card["scratchpads"], 3)
+
+    def test_level_quiz_attempt_is_recorded(self):
+        self._practice(kind="level", label="Limit dan Kekontinuan", benar=1, salah=4)
+        card = self.client.get("/api/riwayat/latihan/").json()["attempts"][0]
+        self.assertEqual((card["kind"], card["session_number"], card["passed"]), ("level", None, False))
+
+    def test_unknown_practice_kind_is_rejected(self):
+        res = self._practice(kind="karangan")
+        self.assertEqual(res.status_code, 400)
+        self.assertEqual(LevelAttemptRecord.objects.filter(user=self.user).count(), 0)
+
+    def test_practice_history_is_separate_from_topic_history(self):
+        """Riwayat topik hanya memuat sesi yang dinilai server; latihan browser punya daftarnya sendiri."""
+        self._play()
+        self._practice()
+        self.assertEqual([c["kind"] for c in self._list()["attempts"]], ["session"])
+        self.assertEqual([c["kind"] for c in self.client.get("/api/riwayat/latihan/").json()["attempts"]], ["free"])
+
+    def test_practice_detail_has_no_topic_and_keeps_strokes(self):
+        self._practice()
+        rec = self.client.get("/api/riwayat/latihan/").json()["attempts"][0]["id"]
+        detail = self.client.get(f"/api/riwayat/{rec}/").json()
+        self.assertIsNone(detail["topic"])
+        self.assertTrue(detail["client_scored"])
+        self.assertEqual(len(detail["questions"]), 4)
+        self.assertEqual(detail["questions"][0]["scratchpad"]["space"], "norm")
+
+    def test_practice_records_also_expire_after_thirty_days(self):
+        self._practice()
+        LevelAttemptRecord.objects.update(created_at=timezone.now() - timedelta(days=history.HISTORY_DAYS + 1))
+        self.assertEqual(self.client.get("/api/riwayat/latihan/").json()["attempts"], [])
+
     def test_frontend_assets_are_wired(self):
         """Viewer riwayat (history.js/history.css) harus ikut dimuat base.html."""
         base = (settings.BASE_DIR / "templates" / "base.html").read_text()
@@ -2234,6 +2287,27 @@ class RankedDuelTests(TestCase):
         res = self.play(m, correct=False)["result"]
         self.assertTrue(-20 <= res["delta"] <= -10, res["delta"])
         self.assertEqual(rank_of(user).apex_points, 80 + res["delta"])
+
+    def test_match_history_lists_last_ten_duels(self):
+        """Panel "10 Duel Terakhir": terbaru dulu, maksimal 10, dengan skor & perubahan rank."""
+        user = self.player("riwayat", "luna", 2, 2)
+        for i in range(11):
+            m = ranked_duel.find_match(user)
+            self.set_opponent(m, correct=i % 2 == 0)        # bergantian kalah dan menang
+            self.play(m, correct=i % 2 == 1)
+        client = Client()
+        client.force_login(user)
+        rows = client.get("/api/ranked/riwayat/").json()["matches"]
+        self.assertEqual(len(rows), 10)                      # dibatasi 10, duel pertama sudah tidak ikut
+        self.assertEqual(rows[0]["verdict"], "lose")         # duel ke-11 (i genap → lawan benar, kita salah)
+        self.assertGreaterEqual(rows[0]["opponent_points"], 0)
+        self.assertIn(rows[0]["delta"], (-1, 0))
+        self.assertTrue(rows[0]["finished_at"])
+        waktu = [r["finished_at"] for r in rows]
+        self.assertEqual(waktu, sorted(waktu, reverse=True))
+
+    def test_match_history_needs_login(self):
+        self.assertEqual(Client().get("/api/ranked/riwayat/").status_code, 302)
 
     def test_apex_win_gives_points(self):
         user = self.player("puncak", "apex", None, 0, mmr=1200)

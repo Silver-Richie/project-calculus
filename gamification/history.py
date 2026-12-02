@@ -29,7 +29,9 @@ from .models import LevelAttemptRecord, QuestionAttemptDetail
 HISTORY_DAYS = 30
 MAX_STROKE_BYTES = 40_000        # coretan satu soal
 MAX_ATTEMPT_BYTES = 200_000      # total coretan satu percobaan
-MAX_TEXT = 2_000                 # potong cuplikan soal/jawaban yang kepanjangan
+MAX_TEXT = 2_000
+MAX_ITEMS = 50                   # soal per latihan yang dinilai browser
+MAX_LIST = 60                    # kartu riwayat latihan yang dikirim ke browser                 # potong cuplikan soal/jawaban yang kepanjangan
 
 
 def prune(user):
@@ -102,11 +104,58 @@ def save_attempt(user, session, attempt, results, items, duration_seconds=0):
     return record
 
 
+@transaction.atomic
+def save_practice(user, kind, label, items, duration_seconds=0):
+    """Simpan satu latihan yang dinilai di browser (Mode Latihan / kuis level lama).
+
+    Berbeda dari save_attempt, benar/salah di sini datang dari browser karena kedua mode itu
+    memang tidak dinilai server; `kind` menyimpan bedanya supaya tampilannya bisa jujur.
+    """
+    if kind not in (LevelAttemptRecord.FREE, LevelAttemptRecord.LEVEL):
+        raise ValueError("Jenis latihan tidak dikenal.")
+    items = (items or [])[:MAX_ITEMS]
+    benar = sum(1 for it in items if it.get("is_correct"))
+    record = LevelAttemptRecord.objects.create(
+        user=user, kind=kind, session=None, label=_text(label)[:160],
+        score_correct=benar, score_wrong=len(items) - benar,
+        duration_seconds=max(0, min(int(duration_seconds or 0), 24 * 3600)),
+    )
+    budget = MAX_ATTEMPT_BYTES
+    details = []
+    for number, item in enumerate(items, start=1):
+        strokes = fit_strokes(item.get("strokes"))
+        size = len(json.dumps(strokes, separators=(",", ":"))) if strokes else 0
+        if size > budget:
+            strokes = {"v": 1, "space": strokes.get("space", "norm"), "strokes": [], "trimmed": True}
+        else:
+            budget -= size
+        details.append(QuestionAttemptDetail(
+            record=record, number=number, question_ref=str(item.get("id") or "")[:120],
+            prompt=_text(item.get("prompt")), user_answer=_text(item.get("user_answer")),
+            correct_answer=_text(item.get("correct_answer")), is_correct=bool(item.get("is_correct")),
+            scratchpad_strokes=strokes,
+        ))
+    QuestionAttemptDetail.objects.bulk_create(details)
+    prune(user)
+    return record
+
+
+def practice_history(user):
+    """Riwayat Mode Latihan & kuis level (tanpa sesi), terbaru dulu."""
+    prune(user)
+    records = (LevelAttemptRecord.objects.filter(user=user)
+               .exclude(kind=LevelAttemptRecord.SESSION)
+               .prefetch_related("details").order_by("-created_at", "-id")[:MAX_LIST])
+    return {"attempts": [_card(r) for r in records]}
+
+
 def _card(record):
     return {
         "id": record.id,
-        "session_number": record.session.number,
-        "session_title": record.session.title,
+        "kind": record.kind,
+        "client_scored": record.kind != LevelAttemptRecord.SESSION,
+        "session_number": record.session.number if record.session_id else None,
+        "session_title": record.title,
         "created_at": timezone.localtime(record.created_at).isoformat(timespec="minutes"),
         "score_correct": record.score_correct,
         "score_wrong": record.score_wrong,
@@ -145,7 +194,8 @@ def attempt_detail(user, record_id):
         return None
     return {
         **_card(record),
-        "topic": {"slug": record.session.topic.slug, "title": record.session.topic.title},
+        "topic": ({"slug": record.session.topic.slug, "title": record.session.topic.title}
+                  if record.session_id else None),
         "questions": [{
             "number": d.number,
             "prompt": d.prompt,

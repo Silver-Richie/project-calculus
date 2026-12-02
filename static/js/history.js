@@ -295,7 +295,88 @@ const LevelHistory = (() => {
     box.innerHTML = '<p class="loading-text">Memuat riwayat…</p>';
   }
 
+  /**
+   * Simpan rincian percobaan ke perangkat lewat dialog cetak browser ("Save as PDF" / Simpan PDF).
+   * Dipilih karena tidak butuh pustaka PDF sama sekali: halaman riwayatnya sendiri yang dicetak
+   * (aturan @media print di history.css). Tiap coretan di-"Pas layar"-kan dulu supaya yang tercetak
+   * adalah seluruh coretan, bukan bagian yang kebetulan sedang terlihat.
+   */
+  function save(box) {
+    views.forEach((v) => v.fit());
+    document.body.classList.add('hist-printing');
+    const done = () => {
+      document.body.classList.remove('hist-printing');
+      window.removeEventListener('afterprint', done);
+    };
+    window.addEventListener('afterprint', done);
+    setTimeout(() => { window.print(); setTimeout(done, 1000); }, 60);
+  }
+
   return {
+    /**
+     * Simpan latihan yang dinilai di browser (Mode Latihan & kuis level) ke Riwayat Latihan.
+     * `entries` = QuizEngine.history(); `since` = QuizEngine.startedAt(). Gagal menyimpan didiamkan:
+     * riwayat sifatnya pelengkap dan tidak boleh mengganggu layar hasil.
+     */
+    async saveLocal(kind, label, entries, since) {
+      const items = (entries || []).map((h) => ({
+        id: h.q.id || h.q.code || '',
+        prompt: h.q.prompt,
+        user_answer: h.q.options[h.chosen]?.text || '',
+        correct_answer: h.q.options.find((o) => o.is_correct)?.text || '',
+        is_correct: !!h.q.options[h.chosen]?.is_correct,
+        strokes: h.strokes || null,
+      }));
+      if (!items.length) return;
+      try {
+        await postJSON('/api/riwayat/latihan/simpan/', {
+          kind, label, items, duration: Math.round((Date.now() - (since || Date.now())) / 1000),
+        });
+      } catch (_) { /* arsip riwayat gagal: hasil latihan tetap tampil seperti biasa */ }
+    },
+
+    /** Riwayat Mode Latihan & kuis level (dinilai browser), terbaru dulu. */
+    async openPractice() {
+      const box = overlay(`<div class="hist-body"></div>`, true).querySelector('.hist-body');
+      loading(box);
+      let data;
+      try {
+        data = await get('/api/riwayat/latihan/');
+      } catch (err) {
+        box.innerHTML = `<p class="loading-text">Riwayat gagal dimuat: ${esc(err.message)}</p>`;
+        return;
+      }
+      const head = `
+        <div class="hist-head">
+          <div>
+            <h3 class="hist-h">${Icon('clock')} Riwayat Latihan</h3>
+            <p class="hist-sub">Mode Latihan & kuis level · tersimpan 30 hari terakhir</p>
+          </div>
+          <button type="button" class="btn btn-outline btn-sm" data-hist="close">${Icon('x')} Tutup</button>
+        </div>`;
+      if (!data.attempts.length) {
+        box.innerHTML = `${head}
+          <div class="hist-empty">${Icon('target')}<p>Belum ada latihan yang tercatat. Kerjakan satu sesi di Mode Latihan,
+            hasilnya langsung muncul di sini dan tersimpan 30 hari.</p></div>`;
+        return;
+      }
+      box.innerHTML = `${head}
+        <ul class="hist-list">
+          ${data.attempts.map((a) => `
+            <li>
+              <button type="button" class="hist-item" data-rec="${a.id}">
+                <span class="hist-when"><b>${esc(a.session_title)}</b><small>${esc(dateText(a.created_at))}</small></span>
+                <span class="hist-meta">
+                  <span class="hist-score ${a.passed ? 'ok' : 'bad'}">${Icon(a.passed ? 'check' : 'x')} Benar ${a.score_correct}/${a.total}</span>
+                  <small>${a.kind === 'free' ? 'Mode Latihan' : 'Kuis level'}${a.duration_seconds ? ` · ${durText(a.duration_seconds)}` : ''}${a.scratchpads ? ` · ${a.scratchpads} coretan` : ''}</small>
+                </span>
+                <span class="hist-go">${Icon('next')}</span>
+              </button>
+            </li>`).join('')}
+        </ul>`;
+      box.querySelectorAll('[data-rec]').forEach((b) => b.addEventListener('click', () => this.attempt(+b.dataset.rec, null, '')));
+    },
+
     /** Modal dua pilihan untuk node topik yang sudah tuntas. */
     offer(slug, title) {
       overlay(`
@@ -370,14 +451,19 @@ const LevelHistory = (() => {
         box.innerHTML = `<p class="loading-text">Rincian gagal dimuat: ${esc(err.message)}</p>`;
         return;
       }
+      const judul = data.kind === 'session' ? `Percobaan #${data.attempt_no || ''} · ${esc(data.session_title)}`
+        : esc(data.session_title);
       box.innerHTML = `
         <div class="hist-head">
           <div>
-            <h3 class="hist-h">Percobaan #${data.attempt_no || ''} · ${esc(data.session_title)}</h3>
+            <h3 class="hist-h">${judul}</h3>
             <p class="hist-sub">${esc(dateText(data.created_at))} · Benar ${data.score_correct}/${data.total}
               ${data.duration_seconds ? ` · ${durText(data.duration_seconds)}` : ''} · ${data.passed ? 'Lulus' : 'Belum lulus'}</p>
+            ${data.client_scored ? `<p class="hist-note">${Icon('warning')} Mode ini dinilai di perangkatmu, bukan di server,
+              jadi angkanya mengikuti apa yang tercatat di browser waktu itu.</p>` : ''}
           </div>
           <span class="hist-head-act">
+            <button type="button" class="btn btn-outline btn-sm" data-hist="save">${Icon('doc')} Simpan</button>
             <button type="button" class="btn btn-outline btn-sm" data-hist="back">${Icon('prev')} Daftar</button>
             <button type="button" class="btn btn-outline btn-sm" data-hist="close">${Icon('x')} Tutup</button>
           </span>
@@ -400,7 +486,9 @@ const LevelHistory = (() => {
                   : `<p class="hist-nopad">${Icon('pen')} Gak ada coretan di soal ini.</p>`}
             </li>`).join('')}
         </ol>`;
-      box.querySelector('[data-hist=back]').addEventListener('click', () => this.open(slug, title, sesi));
+      box.querySelector('[data-hist=back]').addEventListener('click',
+        () => (slug ? this.open(slug, title, sesi) : this.openPractice()));
+      box.querySelector('[data-hist=save]').addEventListener('click', () => save(box));
       box.querySelectorAll('.hist-pad').forEach((pad) => {
         let payload;
         try { payload = JSON.parse(pad.dataset.pad); } catch (_) { return; }
