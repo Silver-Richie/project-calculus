@@ -827,6 +827,59 @@ class LevelHistoryArchiveTests(TestCase):
         self.assertEqual([(c["session_number"], c["attempt_no"]) for c in cards], [(2, 1), (1, 2), (1, 1)])
         self.assertEqual(len([c for c in cards if c["session_number"] == 1]), 2)
 
+    # ── Mode Latihan & kuis level (dinilai browser) ───────────────────────
+    def _practice(self, kind="free", label="Mode Latihan · Limit", benar=3, salah=1, strokes=True):
+        items = ([{"id": f"g:x:{i}", "prompt": f"soal benar {i}", "user_answer": "A", "correct_answer": "A",
+                   "is_correct": True, "strokes": self._strokes(1) if strokes else None} for i in range(benar)]
+                 + [{"id": f"g:y:{i}", "prompt": f"soal salah {i}", "user_answer": "B", "correct_answer": "C",
+                     "is_correct": False} for i in range(salah)])
+        res = self.client.post("/api/riwayat/latihan/simpan/",
+                               data=json.dumps({"kind": kind, "label": label, "duration": 90, "items": items}),
+                               content_type="application/json")
+        return res
+
+    def test_free_practice_attempt_is_recorded(self):
+        res = self._practice()
+        self.assertEqual(res.status_code, 200, res.content)
+        data = self.client.get("/api/riwayat/latihan/").json()
+        card = data["attempts"][0]
+        self.assertEqual((card["kind"], card["score_correct"], card["score_wrong"], card["total"]), ("free", 3, 1, 4))
+        self.assertEqual(card["session_title"], "Mode Latihan · Limit")
+        self.assertTrue(card["client_scored"])
+        self.assertTrue(card["passed"])                      # 3/4 = 75% ≥ 70%
+        self.assertEqual(card["scratchpads"], 3)
+
+    def test_level_quiz_attempt_is_recorded(self):
+        self._practice(kind="level", label="Limit dan Kekontinuan", benar=1, salah=4)
+        card = self.client.get("/api/riwayat/latihan/").json()["attempts"][0]
+        self.assertEqual((card["kind"], card["session_number"], card["passed"]), ("level", None, False))
+
+    def test_unknown_practice_kind_is_rejected(self):
+        res = self._practice(kind="karangan")
+        self.assertEqual(res.status_code, 400)
+        self.assertEqual(LevelAttemptRecord.objects.filter(user=self.user).count(), 0)
+
+    def test_practice_history_is_separate_from_topic_history(self):
+        """Riwayat topik hanya memuat sesi yang dinilai server; latihan browser punya daftarnya sendiri."""
+        self._play()
+        self._practice()
+        self.assertEqual([c["kind"] for c in self._list()["attempts"]], ["session"])
+        self.assertEqual([c["kind"] for c in self.client.get("/api/riwayat/latihan/").json()["attempts"]], ["free"])
+
+    def test_practice_detail_has_no_topic_and_keeps_strokes(self):
+        self._practice()
+        rec = self.client.get("/api/riwayat/latihan/").json()["attempts"][0]["id"]
+        detail = self.client.get(f"/api/riwayat/{rec}/").json()
+        self.assertIsNone(detail["topic"])
+        self.assertTrue(detail["client_scored"])
+        self.assertEqual(len(detail["questions"]), 4)
+        self.assertEqual(detail["questions"][0]["scratchpad"]["space"], "norm")
+
+    def test_practice_records_also_expire_after_thirty_days(self):
+        self._practice()
+        LevelAttemptRecord.objects.update(created_at=timezone.now() - timedelta(days=history.HISTORY_DAYS + 1))
+        self.assertEqual(self.client.get("/api/riwayat/latihan/").json()["attempts"], [])
+
     def test_frontend_assets_are_wired(self):
         """Viewer riwayat (history.js/history.css) harus ikut dimuat base.html."""
         base = (settings.BASE_DIR / "templates" / "base.html").read_text()
@@ -1244,15 +1297,33 @@ class RankingRuleTests(TestCase):
         _, d = ranking.apply_result(self.st("nova", 2, 1, streak=2), won=True)
         self.assertEqual(d, 1)                                                          # Nova: tanpa bonus
 
-    def test_only_terra_three_and_two_are_safe(self):
-        new, delta = ranking.apply_result(self.st("terra", 2, 2, streak=4), won=False)
-        self.assertEqual((new.stars, new.win_streak, delta), (2, 0, 0))
-        new, _ = ranking.apply_result(self.st("terra", 3, 0), won=False)
-        self.assertEqual((new.tier, new.division, new.stars), ("terra", 3, 0))
-        new, delta = ranking.apply_result(self.st("terra", 1, 2), won=False)       # Terra I: sudah bisa turun bintang
+    def test_loss_costs_a_star_in_every_rank(self):
+        """Tidak ada lagi kekebalan "ramah pemula": Terra III & II pun kehilangan bintang saat kalah."""
+        new, delta = ranking.apply_result(self.st("terra", 3, 2, streak=4), won=False)
+        self.assertEqual((new.stars, new.win_streak, delta), (1, 0, -1))
+        new, delta = ranking.apply_result(self.st("terra", 2, 2), won=False)
         self.assertEqual((new.stars, delta), (1, -1))
-        new, _ = ranking.apply_result(self.st("terra", 1, 0), won=False)
-        self.assertEqual((new.tier, new.division, new.stars), ("terra", 2, 2))
+        new, delta = ranking.apply_result(self.st("terra", 2, 0), won=False)       # 0★ → turun sub-rank
+        self.assertEqual((new.tier, new.division, new.stars, delta), ("terra", 3, 2, -1))
+        new, delta = ranking.apply_result(self.st("terra", 1, 0), won=False)
+        self.assertEqual((new.tier, new.division, new.stars, delta), ("terra", 2, 2, -1))
+
+    def test_terra_three_zero_stars_is_the_floor(self):
+        """Dasar tangga: tidak ada yang bisa turun, jadi perubahannya 0 dan shield tidak perlu dipakai."""
+        floor = self.st("terra", 3, 0)
+        new, delta = ranking.apply_result(floor, won=False)
+        self.assertEqual((new.tier, new.division, new.stars, delta), ("terra", 3, 0, 0))
+        self.assertFalse(ranking.loses_on_defeat(floor))
+        self.assertTrue(ranking.loses_on_defeat(self.st("terra", 3, 1)))
+
+    def test_shield_protects_in_every_rank_including_apex(self):
+        for state in (self.st("terra", 3, 2), self.st("terra", 2, 0), self.st("solar", 2, 2),
+                      ranking.RankState("apex", None, 0, 0, 100)):
+            self.assertTrue(ranking.loses_on_defeat(state), state)
+            new, delta = ranking.apply_result(state, won=False, protected=True, apex_change=12)
+            self.assertEqual(delta, 0, state)
+            self.assertEqual((new.tier, new.division, new.stars, new.apex_points),
+                             (state.tier, state.division, state.stars, state.apex_points))
 
     def test_close_loss_is_protected(self):
         new, delta = ranking.apply_result(self.st("solar", 2, 2), won=False, protected=True)
@@ -1798,11 +1869,18 @@ class ShopDuelTests(TestCase):
         self.assertEqual(UserProfile.objects.get(user=a).gems, shop.DUEL_WIN_REWARD)
 
     def test_shield_not_spent_when_no_star_at_risk(self):
-        a, b = self.player("tia", state=("terra", 3, 1, 0)), self.player("uli", state=("terra", 3, 1, 0))
+        a, b = self.player("tia", state=("terra", 3, 0, 0)), self.player("uli", state=("terra", 3, 0, 0))
         UserProfile.objects.filter(user=b).update(star_shields=1)
-        res = self.play(a, b, 2)                       # Terra: kalah tidak mengurangi bintang
+        res = self.play(a, b, 2)                       # Terra III 0★ = dasar tangga, tidak ada bintang yang bisa hilang
         self.assertFalse(res[str(b.id)]["shield_used"])
         self.assertEqual(UserProfile.objects.get(user=b).star_shields, 1)
+
+    def test_shield_is_spent_for_a_rookie_with_stars(self):
+        a, b = self.player("tia2", state=("terra", 3, 2, 0)), self.player("uli2", state=("terra", 3, 2, 0))
+        UserProfile.objects.filter(user=b).update(star_shields=1)
+        res = self.play(a, b, 2)
+        self.assertEqual((res[str(b.id)]["shield_used"], res[str(b.id)]["star_delta"]), (True, 0))
+        self.assertEqual((rank_of(b).stars, UserProfile.objects.get(user=b).star_shields), (2, 0))
 
 
 # ── Foto profil (gamification/avatar.py) ──────────────────────────────
@@ -2170,12 +2248,13 @@ class RankedDuelTests(TestCase):
         ghost = GhostRecord.objects.get(user=user)
         self.assertEqual((ghost.match_seed, ghost.pool, len(ghost.answers)), (m.match_seed, m.pool, 10))
 
-    def test_loss_terra_safe_shield_and_normal(self):
-        rookie = self.player("aman")                                                         # Terra III
+    def test_loss_at_floor_with_shield_and_normal(self):
+        rookie = self.player("aman")                                                         # Terra III 0★ = dasar
         m = ranked_duel.find_match(rookie)
         self.set_opponent(m, correct=True)
         res = self.play(m, correct=False)["result"]
-        self.assertEqual((res["verdict"], res["delta"], res["terra_safe"]), ("lose", 0, True))
+        self.assertEqual((res["verdict"], res["delta"], res["floor_safe"]), ("lose", 0, True))
+        self.assertEqual(UserProfile.objects.get(user=rookie).star_shields, 0)               # shield tidak terbuang
         ghost = GhostRecord.objects.get(user=rookie)                                          # kalah pun jadi hantu (tanpa survivorship bias)
         self.assertEqual((ghost.total_score, ghost.correct), (0, 0))
         shielded = self.player("perisai", "luna", 2, 2, shields=1)
@@ -2188,6 +2267,47 @@ class RankedDuelTests(TestCase):
         m = ranked_duel.find_match(plain)
         self.set_opponent(m, correct=True)
         self.assertEqual(self.play(m, correct=False)["result"]["delta"], -1)
+
+    def test_rookie_with_stars_loses_one(self):
+        """Keluhan pemain: kalah di Terra III dulu tidak mengurangi bintang; sekarang berkurang."""
+        rookie = self.player("pemula", "terra", 3, 2)
+        m = ranked_duel.find_match(rookie)
+        self.set_opponent(m, correct=True)
+        res = self.play(m, correct=False)["result"]
+        self.assertEqual((res["delta"], res["floor_safe"], res["shield_used"]), (-1, False, False))
+        self.assertEqual(rank_of(rookie).stars, 1)
+
+    def test_apex_loss_without_shield_costs_points(self):
+        user = self.player("puncak-kalah", "apex", None, 0, mmr=1100)
+        rank = rank_of(user)
+        rank.set_state(ranking.RankState("apex", None, 0, 0, 80))
+        rank.save()
+        m = ranked_duel.find_match(user)
+        self.set_opponent(m, correct=True)
+        res = self.play(m, correct=False)["result"]
+        self.assertTrue(-20 <= res["delta"] <= -10, res["delta"])
+        self.assertEqual(rank_of(user).apex_points, 80 + res["delta"])
+
+    def test_match_history_lists_last_ten_duels(self):
+        """Panel "10 Duel Terakhir": terbaru dulu, maksimal 10, dengan skor & perubahan rank."""
+        user = self.player("riwayat", "luna", 2, 2)
+        for i in range(11):
+            m = ranked_duel.find_match(user)
+            self.set_opponent(m, correct=i % 2 == 0)        # bergantian kalah dan menang
+            self.play(m, correct=i % 2 == 1)
+        client = Client()
+        client.force_login(user)
+        rows = client.get("/api/ranked/riwayat/").json()["matches"]
+        self.assertEqual(len(rows), 10)                      # dibatasi 10, duel pertama sudah tidak ikut
+        self.assertEqual(rows[0]["verdict"], "lose")         # duel ke-11 (i genap → lawan benar, kita salah)
+        self.assertGreaterEqual(rows[0]["opponent_points"], 0)
+        self.assertIn(rows[0]["delta"], (-1, 0))
+        self.assertTrue(rows[0]["finished_at"])
+        waktu = [r["finished_at"] for r in rows]
+        self.assertEqual(waktu, sorted(waktu, reverse=True))
+
+    def test_match_history_needs_login(self):
+        self.assertEqual(Client().get("/api/ranked/riwayat/").status_code, 302)
 
     def test_apex_win_gives_points(self):
         user = self.player("puncak", "apex", None, 0, mmr=1200)

@@ -79,8 +79,11 @@ const FreePractice = (() => {
         <div class="fp-range-scale"><span>0</span><span>${MAX}</span></div>
       </section>
 
-      <button class="btn btn-growth btn-lg fp-start" id="fp-start" ${canStart ? '' : 'disabled'} onclick="FreePractice.start()">
-        Mulai latihan ➔</button>
+      <div class="fp-actions">
+        <button class="btn btn-growth btn-lg fp-start" id="fp-start" ${canStart ? '' : 'disabled'} onclick="FreePractice.start()">
+          Mulai latihan ➔</button>
+        <button class="btn btn-outline btn-sm" onclick="LevelHistory.openPractice()">${Icon('clock')} Riwayat latihan</button>
+      </div>
       <p class="graph-hint" id="fp-hint">${canStart ? `${sel.count} soal dari ${sel.topics.size} materi.`
         : 'Pilih minimal satu materi, terus atur jumlah soalnya.'}</p>`;
   }
@@ -123,9 +126,18 @@ const FreePractice = (() => {
     }
   }
 
-  /** Ringkasan akhir: skor total dan per materi (tidak disimpan, tidak memberi XP). */
+  /** Judul latihan untuk Riwayat Latihan, mis. "Mode Latihan · Limit, Turunan". */
+  function historyLabel() {
+    const lv = level();
+    const titles = (lv ? lv.topics : []).filter((t) => sel.topics.has(t.slug)).map((t) => t.title);
+    const materi = titles.length > 2 ? `${titles.slice(0, 2).join(', ')} +${titles.length - 2}` : titles.join(', ');
+    return `Mode Latihan · ${materi || (lv ? lv.title : 'acak')}`;
+  }
+
+  /** Ringkasan akhir: skor total dan per materi (tidak memberi XP; hasilnya diarsipkan ke Riwayat Latihan). */
   function finish(answers) {
     const box = document.getElementById('quiz-container');
+    LevelHistory?.saveLocal('free', historyLabel(), QuizEngine.history(), QuizEngine.startedAt());
     const right = answers.filter((a) => a.correct).length;
     const total = answers.length;
     const pct = total ? Math.round((100 * right) / total) : 0;
@@ -148,6 +160,7 @@ const FreePractice = (() => {
         <div class="offer-actions">
           <button class="btn btn-primary" onclick="FreePractice.again()">${Icon('refresh')} Soal baru</button>
           <button class="btn btn-outline" onclick="FreePractice.change()">Ubah pilihan</button>
+          <button class="btn btn-outline" onclick="LevelHistory.openPractice()">${Icon('clock')} Riwayat</button>
         </div>
       </div>`, QuizEngine.history());
   }

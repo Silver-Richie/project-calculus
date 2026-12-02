@@ -632,7 +632,8 @@ const QuizEngine = (() => {
   let mode = 'level';      // 'level' | 'practice' | 'session'
   let answers = [];        // mode session: [{ id, option }] dikirim ke server di akhir sesi
   let tally = { ok: 0, bad: 0 };   // penghitung benar/salah sesi berjalan (semua mode kecuali 'practice')
-  let history = [];        // semua mode kecuali 'practice': [{ q, chosen }] untuk tab Pembahasan
+  let history = [];        // semua mode kecuali 'practice': [{ q, chosen, strokes }] untuk tab Pembahasan & arsip riwayat
+  let startedAt = 0;       // mulai sesi/kuis, untuk durasi di Riwayat Pengerjaan
 
   /**
    * Pil penghitung benar/salah di samping progress bar. Warnanya mengikuti titik hasil
@@ -760,6 +761,8 @@ const QuizEngine = (() => {
   function showComplete() {
     const container = document.getElementById('quiz-container');
     if (!container) return;
+    // Kuis level dinilai di browser; arsipnya ditandai begitu di Riwayat Latihan (history.js).
+    LevelHistory?.saveLocal('level', Curriculum.node(nodeSlug)?.title || 'Kuis level', history, startedAt);
     SFX.fanfare();
     Confetti.burst();
     Mascot.setMood('celebrate', `${Icon('trophy')} Mantap! Level ini udah kamu taklukin!`);
@@ -786,6 +789,7 @@ const QuizEngine = (() => {
       answers = [];
       history = [];
       tally = { ok: 0, bad: 0 };      // level/sesi/latihan baru selalu mulai dari 0 benar, 0 salah
+      startedAt = Date.now();
       render();
     },
 
@@ -807,7 +811,7 @@ const QuizEngine = (() => {
       answered = true;
       if (mode === 'session') answers.push({ id: q.id, option: q.options[sel].id });
       // Mode sesi: coretan papan tulis soal ini ikut dicatat untuk Riwayat Pengerjaan (history.js).
-      if (mode !== 'practice') history.push({ q, chosen: sel, strokes: mode === 'session' ? QuizBoard.strokes() : null });
+      if (mode !== 'practice') history.push({ q, chosen: sel, strokes: QuizBoard.strokes() });
       if (mode === 'free') answers.push({ id: q.id, topic: q.topic, correct: sel === correct });
       countAnswer(sel === correct);
       btn.disabled = true;
@@ -880,6 +884,9 @@ const QuizEngine = (() => {
     /** Mode latihan: tampilkan pembahasan tanpa menjawab. */
     /** Soal yang sudah dijawab beserta pilihan pengguna (untuk tab Pembahasan di layar hasil). */
     history: () => history.slice(),
+
+    /** Waktu mulai kuis/sesi berjalan (ms epoch), dipakai menghitung durasi di riwayat. */
+    startedAt: () => startedAt,
 
     reveal() {
       const q = questions[idx];

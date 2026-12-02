@@ -390,7 +390,7 @@ const Duel = (() => {
     }
 
     note(res.verdict === 'draw' ? 'Imbang — bintang tetap'
-      : res.terra_safe ? 'Bintang aman (di Terra III–II, kalah gak ngurangin bintang)' : 'Tetap');
+      : res.floor_safe ? 'Udah di dasar tangga, bintang gak bisa turun lagi' : 'Tetap');
   }
 
   function countUp(node, value, ms = 900) {

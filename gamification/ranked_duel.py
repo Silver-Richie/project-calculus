@@ -346,7 +346,9 @@ def resolve_duel(match, forfeit=False):
         rank.refresh_from_db()
         match.result = {
             "verdict": verdict, "forfeit": forfeit, "delta": delta, "apex": state_before.tier == "apex",
-            "shield_used": shield_used, "gems_awarded": gems, "terra_safe": verdict == "lose" and delta == 0 and not shield_used,
+            "shield_used": shield_used, "gems_awarded": gems,
+            # kalah tapi tidak kehilangan apa pun & bukan karena shield = sudah di dasar tangga (Terra III 0★)
+            "floor_safe": verdict == "lose" and delta == 0 and not shield_used,
             "you": totals["you"], "opponent": totals["opponent"],
             "rank_before": describe(state_before),                       # untuk animasi bintang/Apex Points
             "streak": streak.status(profile),
@@ -386,6 +388,34 @@ def match_intro(match):
         "rules": {d: {"label": i["label"], "time": i["time"], "base": i["base"]} for d, i in DIFFICULTY.items()},
         "max_tab_leaves": MAX_TAB_LEAVES,
     }
+
+
+def match_history(user, limit=10):
+    """Ringkasan duel Ranked terakhir pemain (terbaru dulu) untuk panel riwayat di halaman Ranked.
+
+    Semua angkanya diambil dari `result` yang disimpan resolve_duel, jadi tidak ada penilaian ulang.
+    """
+    rows = (RankedMatch.objects.filter(user=user, status=RankedMatch.FINISHED)
+            .exclude(result=None).order_by("-finished_at", "-id")[:limit])
+    out = []
+    for m in rows:
+        res = m.result or {}
+        you, opp = res.get("you") or {}, res.get("opponent") or {}
+        card = (m.opponent or {}).get("card") or {}
+        out.append({
+            "id": m.id,
+            "verdict": res.get("verdict", "draw"),
+            "forfeit": bool(res.get("forfeit")),
+            "apex": bool(res.get("apex")),
+            "delta": res.get("delta", 0),
+            "shield_used": bool(res.get("shield_used")),
+            "your_points": you.get("points", 0), "opponent_points": opp.get("points", 0),
+            "your_correct": you.get("correct", 0), "opponent_correct": opp.get("correct", 0),
+            "opponent_name": card.get("name", "Lawan"),
+            "rank_after": (res.get("rank") or {}).get("label", ""),
+            "finished_at": timezone.localtime(m.finished_at).isoformat(timespec="minutes") if m.finished_at else "",
+        })
+    return out
 
 
 def recent_results(user_ids, n=5):
