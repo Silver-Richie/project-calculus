@@ -293,6 +293,7 @@ const Practice = (() => {
                 <small>${s.question_count} soal · lulus ≥ ${s.pass_score} · ${s.xp_per_question} XP/soal · ${req ? 'wajib' : 'bonus'}</small>
                 ${p ? `<small>Skor terbaik ${p.best}/${s.question_count} · ${p.attempts}× dicoba</small>` : ''}
               </span>
+              <span class="session-hist" data-hist-slot="${s.number}"></span>
               <button class="btn ${st === 'passed' ? 'btn-outline' : 'btn-primary'} btn-sm" ${st === 'locked' || noHearts ? 'disabled' : ''}
                       onclick="Practice.start(${s.id})">${st === 'passed' ? 'Coba lagi' : st === 'open' ? 'Mulai ➔' : 'Terkunci'}</button>
             </div>`;
@@ -300,6 +301,32 @@ const Practice = (() => {
       </div>
       <p class="graph-hint">${Icon('dice')} Soal tiap sesi diacak khusus buat akunmu, jadi tiap ngulang angkanya beda.
         XP cuma nambah kalau skor terbaikmu naik. ${Icon('heart')} Gagal lulus = −1 heart.</p>`;
+    markHistory(topic);
+  }
+
+  /**
+   * Pasang tombol "Riwayat" pada sesi yang punya percobaan tersimpan (history.js).
+   * Dipasang setelah daftar sesi tampil, bukan sebelumnya, supaya daftar tidak menunggu jaringan;
+   * sesi tanpa riwayat tidak dapat tombol apa pun.
+   */
+  async function markHistory(t) {
+    if (!t || typeof LevelHistory === 'undefined') return;
+    let data;
+    try {
+      const res = await fetch(`/api/riwayat/topik/${t.slug}/`);
+      if (!res.ok) return;
+      data = await res.json();
+    } catch (_) { return; }
+    if (topic !== t) return;                       // pengguna sudah pindah topik
+    const jumlah = {};
+    (data.attempts || []).forEach((a) => { jumlah[a.session_number] = (jumlah[a.session_number] || 0) + 1; });
+    document.querySelectorAll('[data-hist-slot]').forEach((slot) => {
+      const n = jumlah[+slot.dataset.histSlot];
+      if (!n) return;
+      slot.innerHTML = `<button type="button" class="btn btn-ghost btn-sm">${Icon('clock')} Riwayat (${n})</button>`;
+      slot.querySelector('button').addEventListener('click',
+        () => LevelHistory.open(t.slug, t.title, +slot.dataset.histSlot));
+    });
   }
 
   async function start(sessionId) {
@@ -313,7 +340,8 @@ const Practice = (() => {
       if (data.status === 'no_hearts') { showNoHearts(data.hearts); return; }
       if (!res.ok) throw new Error(data.message || `HTTP ${res.status}`);
       stopWatching();
-      running = { session: data.session, attempt: data.attempt, tabLeaves: data.tab_leaves, maxTabLeaves: data.max_tab_leaves };
+      running = { session: data.session, attempt: data.attempt, tabLeaves: data.tab_leaves, maxTabLeaves: data.max_tab_leaves,
+        startedAt: Date.now() };
       running.unwatch = FocusGuard.watch({ leave: () => reportLeave(false), unload: () => reportLeave(true) });
       QuizEngine.start(node.slug, data.questions, 'session');
       Mascot.setMood('thinking', data.tab_leaves
@@ -366,6 +394,31 @@ const Practice = (() => {
     return r;
   }
 
+  /**
+   * Simpan percobaan yang baru dinilai ke Riwayat Pengerjaan (arsip 30 hari, history.js).
+   * Benar/salah tetap dari `results` penilaian server; di sini cuma cuplikan soal,
+   * jawaban, dan coretan papan tulis tiap soal. Riwayat bersifat pelengkap, jadi
+   * kegagalan menyimpan sengaja didiamkan agar tidak mengganggu skor/XP.
+   */
+  async function archive(r, run) {
+    const items = QuizEngine.history().map((h) => ({
+      id: h.q.id,
+      prompt: h.q.prompt,
+      user_answer: h.q.options[h.chosen]?.text || '',
+      correct_answer: h.q.options.find((o) => o.is_correct)?.text || '',
+      strokes: h.strokes || null,
+    }));
+    if (!items.length) return;
+    try {
+      await postJSON(`/api/session/${run.session.id}/riwayat/`, {
+        attempt: run.attempt,
+        duration: Math.round((Date.now() - (run.startedAt || Date.now())) / 1000),
+        results: r.results || [],
+        items,
+      });
+    } catch (_) { /* arsip riwayat gagal: skor & XP tetap tersimpan */ }
+  }
+
   async function finish(answers) {
     if (!isRunning()) return;
     stopWatching();
@@ -380,7 +433,9 @@ const Practice = (() => {
         <p>${err.message}</p><button class="btn btn-primary" onclick="Practice.renderSessions()">Kembali</button></div>`;
       return;
     }
+    const run = running;
     showResult(r);
+    archive(r, run);
   }
 
   /** Hasil sesi (dari submit, atau dari sesi yang digagalkan karena keluar tab: `failNote`). */
@@ -425,8 +480,24 @@ const Practice = (() => {
   return {
     pathHTML,
     refreshPath,
-    /** Klik node topik di skill tree: buka drawer materi + latihan topik itu. */
+    /**
+     * Klik node topik di skill tree. Topik yang sudah tuntas memunculkan pilihan
+     * "Coba Ulang Level" atau "Lihat Riwayat Pengerjaan" (history.js); topik lain
+     * langsung membuka drawer materi + latihan seperti biasa.
+     */
     openFromTree(slug) {
+      const found = Curriculum.topic(slug);
+      if (!found) return;
+      if (topicDone(found.topic) && found.topic.sessions.length && typeof LevelHistory !== 'undefined') {
+        SFX.click();
+        LevelHistory.offer(slug, found.topic.title);
+        return;
+      }
+      this.openTopicFromTree(slug);
+    },
+
+    /** Buka drawer topik dari skill tree (jalur langsung, tanpa modal pilihan). */
+    openTopicFromTree(slug) {
       const found = Curriculum.topic(slug);
       if (!found) return;
       if (topicStatus(found.topic) === 'locked') {

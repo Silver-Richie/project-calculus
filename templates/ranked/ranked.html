@@ -51,6 +51,11 @@
   </div>
 </section>
 
+<section class="ranked-history" aria-label="Riwayat duel">
+  <h3>{% icon "clock" %} 10 Duel Terakhir</h3>
+  <ol class="rh-list" id="ranked-history"><li class="rh-empty">Memuat riwayat…</li></ol>
+</section>
+
 <section class="ranked-road" aria-label="Road to Apex">
   <h3>Road to Apex</h3>
   <ol class="ranked-road-list" id="ranked-road"></ol>
@@ -62,9 +67,11 @@
     lintas fakultas. Jawaban benar = skor dasar (Mudah 100, Sedang 200, Sulit 300) + sisa detik; salah atau waktu habis = 0.
     Skor tertinggi menang.</p>
   <p>Lawanmu dipilih sesuai rank dan kemampuanmu, lalu kalian dinilai dari 10 soal yang sama.</p>
-  <p>Menang = +1 bintang; kalau bintang udah penuh, menang sekali lagi buat naik sub-rank. Kalah = −1 bintang, kecuali di
-    Terra III & II. Win streak 3× di Terra–Solar dapat bonus bintang. Streak Shield dari Item Shop otomatis jagain bintangmu
-    waktu kalah. Di Apex, bintang diganti <b>Apex Points</b>: menang +10 s.d. +20, kalah −10 s.d. −20 tergantung kuatnya lawan.</p>
+  <p>Menang = +1 bintang; kalau bintang udah penuh, menang sekali lagi buat naik sub-rank. Kalah = −1 bintang, dan kalau
+    bintangmu lagi 0 kamu turun sub-rank. Satu-satunya yang nahan adalah Streak Shield dari Item Shop, yang kepakai otomatis
+    waktu kalah. Terra III 0★ itu dasar tangga: di situ gak ada lagi yang bisa turun. Win streak 3× di Terra–Solar dapat
+    bonus bintang. Di Apex, bintang diganti <b>Apex Points</b>: menang +10 s.d. +20, kalah −10 s.d. −20 tergantung kuatnya
+    lawan, dan Streak Shield juga nahan poinnya.</p>
   <p>{% icon "warning" %} Selama duel jangan pindah tab: sekali = soal itu dihitung salah, dua kali = kalah.</p>
   <ol class="tier-list">
     <li class="tier-terra"><b><span class="tier-emb" data-tier="terra"></span>Terra</b><span>Bumi · III → I · 3★ per sub-rank</span></li>

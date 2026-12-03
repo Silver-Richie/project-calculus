@@ -5,6 +5,7 @@ Defines schemas for Faculties, Learning Tree Nodes, Question Bank,
 User Gamification Profiles, and Skill Progress Records.
 """
 
+import math
 import uuid
 from datetime import timedelta
 
@@ -388,6 +389,8 @@ class UserProfile(models.Model):
     xp = models.PositiveIntegerField(default=0, help_text="Total earned Experience Points")
     streak_days = models.PositiveIntegerField(default=1, help_text="Consecutive days of active practice")
     last_active_on = models.DateField(null=True, blank=True, help_text="Hari (WIB) terakhir bermain; dasar streak (streak.py)")
+    completed_tutorials = models.JSONField(default=list, blank=True,
+                                           help_text="Slug tur panduan yang sudah selesai/dilewati, mis. ['home', 'ranked'] (tutorials.py)")
     hearts = models.PositiveIntegerField(default=10, help_text="Nyawa tersisa (maks. max_hearts)")
     max_hearts = models.PositiveIntegerField(default=10)
     hearts_lost_at = models.DateTimeField(
@@ -786,3 +789,92 @@ class UserSessionProgress(models.Model):
 
     def __str__(self):
         return f"{self.user.username} · {self.session} · {self.best_score}"
+
+
+class LevelAttemptRecord(models.Model):
+    """
+    Satu percobaan sesi latihan yang sudah selesai dinilai, disimpan untuk Riwayat Pengerjaan.
+
+    Mechanism: berbeda dari UserSessionProgress (yang hanya menyimpan skor terbaik/terakhir),
+    setiap percobaan dicatat sebagai baris sendiri lengkap dengan `created_at`, jadi mengulang
+    sesi yang sama tiga kali memberi tiga riwayat terpisah. Rincian per soal (soal, jawaban,
+    dan coretan papan tulis) ada di QuestionAttemptDetail.
+
+    `kind` membedakan asalnya: "session" dinilai server (angkanya pasti), sedangkan "free"
+    (Mode Latihan) dan "level" (kuis level lama) dinilai di browser dan memakai `label` sebagai
+    judul karena tidak terikat PracticeSession.
+
+    Retensi: record lebih tua dari HISTORY_DAYS (gamification/history.py) dihapus lewat
+    query ringan setiap kali user menyelesaikan sesi atau membuka riwayatnya, jadi tidak
+    perlu cron job di server.
+
+    `stars_earned` belum dipakai (Mode Level Up tidak punya sistem bintang); kartu riwayat
+    menampilkan skor benar/salah dan status lulus yang dihitung dari pass_ratio sesi.
+    """
+    SESSION, FREE, LEVEL = "session", "free", "level"
+    KIND_CHOICES = [(SESSION, "Sesi Level Up"), (FREE, "Mode Latihan"), (LEVEL, "Kuis level")]
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+                             related_name="level_attempts")
+    kind = models.CharField(max_length=10, choices=KIND_CHOICES, default=SESSION,
+                            help_text="session = dinilai server; free & level = dinilai browser")
+    session = models.ForeignKey(PracticeSession, null=True, blank=True, on_delete=models.CASCADE,
+                                related_name="attempt_records", help_text="Kosong untuk Mode Latihan & kuis level")
+    label = models.CharField(max_length=160, blank=True, help_text="Judul latihan bila tanpa sesi, mis. 'Mode Latihan · Limit'")
+    attempt = models.PositiveIntegerField(default=0, help_text="Nomor percobaan (seed soal) saat sesi dikerjakan")
+    created_at = models.DateTimeField(auto_now_add=True)
+    score_correct = models.PositiveSmallIntegerField(default=0)
+    score_wrong = models.PositiveSmallIntegerField(default=0)
+    stars_earned = models.PositiveSmallIntegerField(default=0)
+    duration_seconds = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+        indexes = [models.Index(fields=['user', 'created_at'])]
+
+    def __str__(self):
+        return f"{self.user.username} · {self.title} · {self.score_correct}/{self.total}"
+
+    @property
+    def total(self):
+        return self.score_correct + self.score_wrong
+
+    @property
+    def title(self):
+        return str(self.session) if self.session_id else (self.label or self.get_kind_display())
+
+    @property
+    def passed(self):
+        """Sesi memakai ambang sesi; latihan tanpa sesi memakai 70%, sama dengan ringkasan Mode Latihan."""
+        if self.session_id:
+            return self.score_correct >= math.ceil(self.session.pass_ratio * self.session.question_count)
+        return bool(self.total) and self.score_correct / self.total >= 0.7
+
+
+class QuestionAttemptDetail(models.Model):
+    """
+    Rincian satu soal di dalam sebuah LevelAttemptRecord.
+
+    Soal sesi tidak tersimpan di database (diundi ulang dari seed), jadi yang disimpan di sini
+    adalah cuplikan teksnya (`prompt`) beserta `question_ref` ("g:<generator>:<seed>" atau
+    "q:<kode>") supaya tetap bisa dilacak.
+
+    `scratchpad_strokes` = coretan papan tulis soal itu dalam bentuk vektor:
+    {"v": 1, "space": "norm"|"world", "strokes": [...]}. Vektor (bukan gambar) agar hemat
+    tempat dan tetap tajam saat di-zoom di viewer riwayat. Lihat history.fit_strokes untuk
+    batas ukurannya.
+    """
+    record = models.ForeignKey(LevelAttemptRecord, on_delete=models.CASCADE, related_name="details")
+    number = models.PositiveSmallIntegerField(default=1, help_text="Nomor soal dalam sesi (1..n)")
+    question_ref = models.CharField(max_length=120, blank=True)
+    prompt = models.TextField(blank=True)
+    user_answer = models.TextField(blank=True)
+    correct_answer = models.TextField(blank=True)
+    is_correct = models.BooleanField(default=False)
+    scratchpad_strokes = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        ordering = ['record', 'number']
+
+    def __str__(self):
+        return f"{self.record_id} · soal {self.number} · {'benar' if self.is_correct else 'salah'}"

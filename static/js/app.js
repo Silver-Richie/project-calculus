@@ -311,6 +311,7 @@ const Nav = (() => {
       if (page === 'rank' && typeof Leaderboard !== 'undefined') Leaderboard.load();
       if (page === 'ranked' && typeof Ranked !== 'undefined') Ranked.render();
       if (page === 'shop' && typeof Shop !== 'undefined') Shop.load();
+      if (typeof Tour !== 'undefined') Tour.onPage(page);      // tur panduan halaman ini (sekali saja)
     },
   };
 })();
@@ -439,6 +440,27 @@ const QuizBoard = {
   },
   hide() {
     document.getElementById('lesson-drawer')?.classList.remove('quiz-mode');
+  },
+
+  /**
+   * Coretan papan soal yang sedang tampil, untuk Arsip Coret-coretan (history.js).
+   * Vektor, bukan gambar: titik dibulatkan 4 desimal agar payload-nya ringan.
+   * `space` menandai satuan titik — 'norm' (pecahan lebar papan, papan tulis biasa)
+   * atau 'world' (piksel kanvas, papan tulis pan/zoom) — supaya viewer riwayat tetap
+   * menggambar benar walau versi papan tulisnya berganti.
+   */
+  strokes() {
+    const board = document.getElementById('quiz-board')?._wb;
+    const list = board?.state?.strokes || [];
+    if (!list.length) return null;
+    return {
+      v: 1,
+      space: board.view ? 'world' : 'norm',
+      strokes: list.map((s) => ({
+        tool: s.tool, color: s.color, size: s.size, pressure: !!s.pressure,
+        pts: s.pts.map((p) => p.map((n) => Math.round(n * 1e4) / 1e4)),
+      })),
+    };
   },
 };
 
@@ -617,7 +639,30 @@ const QuizEngine = (() => {
   let answered = false;
   let mode = 'level';      // 'level' | 'practice' | 'session'
   let answers = [];        // mode session: [{ id, option }] dikirim ke server di akhir sesi
-  let history = [];        // semua mode kecuali 'practice': [{ q, chosen }] untuk tab Pembahasan
+  let tally = { ok: 0, bad: 0 };   // penghitung benar/salah sesi berjalan (semua mode kecuali 'practice')
+  let history = [];        // semua mode kecuali 'practice': [{ q, chosen, strokes }] untuk tab Pembahasan & arsip riwayat
+  let startedAt = 0;       // mulai sesi/kuis, untuk durasi di Riwayat Pengerjaan
+
+  /**
+   * Pil penghitung benar/salah di samping progress bar. Warnanya mengikuti titik hasil
+   * di papan skor Ranked (.duel-dots i.ok/.bad): hijau --clr-growth, merah --clr-danger.
+   */
+  function tallyHTML() {
+    return `<div class="quiz-tally" id="quiz-tally">
+        <span class="qt qt-ok" title="Jawaban benar" aria-label="${tally.ok} benar">${Icon('check')}<b>${tally.ok}</b></span>
+        <span class="qt qt-bad" title="Jawaban salah" aria-label="${tally.bad} salah">${Icon('x')}<b>${tally.bad}</b></span>
+      </div>`;
+  }
+
+  /** Tambah satu ke penghitung dan perbarui pilnya langsung, tanpa menunggu soal berikutnya. */
+  function countAnswer(isCorrect) {
+    if (mode === 'practice') return;
+    tally[isCorrect ? 'ok' : 'bad']++;
+    const box = document.getElementById('quiz-tally');
+    if (!box) return;
+    box.outerHTML = tallyHTML();
+    document.getElementById('quiz-tally')?.querySelector(isCorrect ? '.qt-ok' : '.qt-bad')?.classList.add('bump');
+  }
 
   /** Hint = langkah pembahasan kecuali langkah terakhir (agar jawaban tidak langsung bocor). */
   function hintsOf(q) {
@@ -673,7 +718,10 @@ const QuizEngine = (() => {
 
     container.innerHTML = `
       <div class="quiz-wrap">
-        ${mode !== 'practice' ? `<div class="quiz-progress-bar"><div class="quiz-progress-fill" style="width:${progress}%"></div></div>` : ''}
+        ${mode !== 'practice' ? `<div class="quiz-progress-row">
+          <div class="quiz-progress-bar"><div class="quiz-progress-fill" style="width:${progress}%"></div></div>
+          ${tallyHTML()}
+        </div>` : ''}
         <div class="quiz-meta">
           <span class="quiz-num">${mode !== 'practice' ? `Soal ${idx + 1} dari ${questions.length} · ` : ''}${q.code}</span>
           <span class="quiz-diff-badge diff-${q.difficulty}">${q.difficulty_label || DIFF_LABEL[q.difficulty] || q.difficulty}</span>
@@ -700,6 +748,8 @@ const QuizEngine = (() => {
 
     hideFeedback();
     QuizBoard.show(q.id || q.code);
+    // Tur panduan layar soal: sekali, saat soal pertama sesi latihan / Mode Latihan tampil
+    if (idx === 0 && (mode === 'session' || mode === 'free') && typeof Tour !== 'undefined') Tour.maybe('quiz', { mode });
   }
 
   function revealPembahasan(q) {
@@ -719,6 +769,8 @@ const QuizEngine = (() => {
   function showComplete() {
     const container = document.getElementById('quiz-container');
     if (!container) return;
+    // Kuis level dinilai di browser; arsipnya ditandai begitu di Riwayat Latihan (history.js).
+    LevelHistory?.saveLocal('level', Curriculum.node(nodeSlug)?.title || 'Kuis level', history, startedAt);
     SFX.fanfare();
     Confetti.burst();
     Mascot.setMood('celebrate', `${Icon('trophy')} Mantap, level ini udah kamu taklukin.`);
@@ -744,6 +796,8 @@ const QuizEngine = (() => {
       idx = 0;
       answers = [];
       history = [];
+      tally = { ok: 0, bad: 0 };      // level/sesi/latihan baru selalu mulai dari 0 benar, 0 salah
+      startedAt = Date.now();
       render();
     },
 
@@ -764,8 +818,10 @@ const QuizEngine = (() => {
       const correct = q.options.findIndex((o) => o.is_correct);
       answered = true;
       if (mode === 'session') answers.push({ id: q.id, option: q.options[sel].id });
-      if (mode !== 'practice') history.push({ q, chosen: sel });
+      // Mode sesi: coretan papan tulis soal ini ikut dicatat untuk Riwayat Pengerjaan (history.js).
+      if (mode !== 'practice') history.push({ q, chosen: sel, strokes: QuizBoard.strokes() });
       if (mode === 'free') answers.push({ id: q.id, topic: q.topic, correct: sel === correct });
+      countAnswer(sel === correct);
       btn.disabled = true;
       const hintBtn = document.getElementById('btn-hint');
       if (hintBtn) hintBtn.disabled = true;
@@ -836,6 +892,9 @@ const QuizEngine = (() => {
     /** Mode latihan: tampilkan pembahasan tanpa menjawab. */
     /** Soal yang sudah dijawab beserta pilihan pengguna (untuk tab Pembahasan di layar hasil). */
     history: () => history.slice(),
+
+    /** Waktu mulai kuis/sesi berjalan (ms epoch), dipakai menghitung durasi di riwayat. */
+    startedAt: () => startedAt,
 
     reveal() {
       const q = questions[idx];

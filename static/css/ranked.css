@@ -144,3 +144,37 @@
 @media (prefers-reduced-motion: reduce) {
   .ranked-archie svg { animation: none; }
 }
+
+/* ── 10 Duel Terakhir (ranked.js loadHistory) ─────────────────────────────── */
+.ranked-history { margin-top: 1.5rem; }
+.ranked-history h3 { font: 800 1.05rem var(--font-head); display: flex; align-items: center; gap: .4rem; margin-bottom: .7rem; }
+.ranked-history h3 .ic { width: 19px; height: 19px; }
+.rh-list { list-style: none; display: flex; flex-direction: column; gap: .45rem; }
+.rh-empty { color: var(--clr-text-sec); font-size: .9rem; padding: .6rem .2rem; }
+.rh-row {
+  display: flex; align-items: center; gap: .7rem;
+  padding: .55rem .8rem; border: 1.5px solid var(--clr-border); border-left-width: 4px;
+  border-radius: var(--radius-md); background: var(--clr-surface);
+}
+.rh-win { border-left-color: var(--clr-growth); }
+.rh-lose { border-left-color: var(--clr-danger); }
+.rh-draw { border-left-color: var(--clr-muted); }
+.rh-badge {
+  width: 26px; height: 26px; flex: none; display: grid; place-items: center; border-radius: var(--radius-full);
+  font: 800 .82rem var(--font-head); color: #fff; background: var(--clr-muted);
+}
+.rh-win .rh-badge { background: var(--clr-growth); }
+.rh-lose .rh-badge { background: var(--clr-danger); }
+.rh-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: .1rem; }
+.rh-main b { font: 800 1rem var(--font-head); font-variant-numeric: tabular-nums; }
+.rh-main small, .rh-meta small { color: var(--clr-text-sec); font-size: .76rem; }
+.rh-meta { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: .1rem; }
+.rh-delta { font: 800 .85rem var(--font-head); font-variant-numeric: tabular-nums; color: var(--clr-text-sec); }
+.rh-delta.up { color: var(--clr-growth); }
+.rh-delta.down { color: var(--clr-danger); }
+.rh-delta .ic { width: 13px; height: 13px; vertical-align: -2px; }
+
+@media (max-width: 480px) {
+  .rh-row { gap: .5rem; padding: .5rem .6rem; }
+  .rh-main b { font-size: .92rem; }
+}

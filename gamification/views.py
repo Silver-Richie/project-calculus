@@ -16,7 +16,8 @@ from django.templatetags.static import static
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
-from . import avatar, campus, free_practice, generators, ranked_duel, ranking, reminders, services, sessions, shop
+from . import (avatar, campus, free_practice, generators, history, ranked_duel, ranking, reminders, services,
+               sessions, shop, tutorials)
 from .leveling import level_for, level_info
 from .models import Faculty, MainLevel, PracticeSession, SkillNode, Topic, UserProfile
 
@@ -353,6 +354,78 @@ def leave_session_api(request, session_id):
     return JsonResponse(result)
 
 
+# ── Riwayat Pengerjaan & Arsip Coret-coretan (gamification/history.py) ──────
+@login_required
+@require_POST
+def save_attempt_history_api(request, session_id):
+    """
+    POST /api/session/<id>/riwayat/ — simpan percobaan yang baru dinilai ke riwayat.
+
+    Body: {"attempt": 0, "duration": 180, "results": [{"id", "correct"}],
+           "items": [{"id", "prompt", "user_answer", "correct_answer", "strokes"}]}
+    Benar/salah diambil dari `results` hasil penilaian server yang dikirim balik browser;
+    id yang tidak ada di situ diabaikan, jadi riwayat tidak bisa diisi soal karangan.
+    """
+    session = get_object_or_404(PracticeSession.objects.select_related("topic"), pk=session_id)
+    body = _json_body(request)
+    record = history.save_attempt(
+        request.user, session, int(body.get("attempt", 0)),
+        body.get("results") or [], body.get("items") or [], body.get("duration", 0),
+    )
+    return JsonResponse({"status": "success", "record": record.id, "saved": record.details.count()})
+
+
+@login_required
+@require_GET
+def topic_history_api(request, slug):
+    """GET /api/riwayat/topik/<slug>/ — daftar percobaan user pada satu topik, terbaru dulu."""
+    topic = get_object_or_404(Topic, slug=slug)
+    return JsonResponse({"status": "success", **history.topic_history(request.user, topic)})
+
+
+@login_required
+@require_POST
+def save_practice_history_api(request):
+    """POST /api/riwayat/latihan/simpan/ — simpan Mode Latihan / kuis level ke riwayat.
+
+    Body: {"kind": "free"|"level", "label": "Mode Latihan · Limit", "duration": 240,
+           "items": [{"id", "prompt", "user_answer", "correct_answer", "is_correct", "strokes"}]}
+    Kedua mode ini memang dinilai di browser (tidak ada penilaian server), jadi benar/salah
+    diambil apa adanya dan ditandai client_scored saat ditampilkan.
+    """
+    body = _json_body(request)
+    try:
+        record = history.save_practice(request.user, body.get("kind", ""), body.get("label", ""),
+                                       body.get("items") or [], body.get("duration", 0))
+    except ValueError as err:
+        return JsonResponse({"status": "error", "message": str(err)}, status=400)
+    return JsonResponse({"status": "success", "record": record.id, "saved": record.details.count()})
+
+
+@login_required
+@require_GET
+def practice_history_api(request):
+    """GET /api/riwayat/latihan/ — daftar riwayat Mode Latihan & kuis level (30 hari terakhir)."""
+    return JsonResponse({"status": "success", **history.practice_history(request.user)})
+
+
+@login_required
+@require_GET
+def ranked_history_api(request):
+    """GET /api/ranked/riwayat/ — 10 duel Ranked terakhir untuk panel riwayat."""
+    return JsonResponse({"status": "success", "matches": ranked_duel.match_history(request.user)})
+
+
+@login_required
+@require_GET
+def attempt_history_api(request, record_id):
+    """GET /api/riwayat/<id>/ — rincian satu percobaan beserta coretan papan tulisnya."""
+    data = history.attempt_detail(request.user, record_id)
+    if data is None:
+        return JsonResponse({"status": "error", "message": "Riwayat tidak ditemukan."}, status=404)
+    return JsonResponse({"status": "success", **data})
+
+
 @login_required
 @require_POST
 def complete_node_api(request):
@@ -546,3 +619,23 @@ def reminder_ics_view(request):
     response = HttpResponse(body, content_type="text/calendar; charset=utf-8")
     response["Content-Disposition"] = 'attachment; filename="pengingat-calculus-bridge.ics"'
     return response
+
+
+@login_required
+@require_POST
+def tutorial_done_api(request):
+    """POST /api/tutorial/selesai/ {"page": "ranked"} — tur halaman itu selesai/dilewati (tutorials.py, static/js/tour.js)."""
+    profile, _ = UserProfile.objects.get_or_create(user=request.user)
+    try:
+        done = tutorials.mark_done(profile, _json_body(request).get("page"))
+    except ValueError as err:
+        return JsonResponse({"status": "error", "message": str(err)}, status=400)
+    return JsonResponse({"status": "success", "completed_tutorials": done})
+
+
+@login_required
+@require_POST
+def tutorial_reset_api(request):
+    """POST /api/tutorial/ulang/ — "Ulangi Panduan Aplikasi": semua tur muncul lagi di halamannya masing-masing."""
+    profile, _ = UserProfile.objects.get_or_create(user=request.user)
+    return JsonResponse({"status": "success", "completed_tutorials": tutorials.reset(profile)})
